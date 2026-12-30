@@ -13,8 +13,9 @@ A native SwiftUI mixer for macOS 26 or later. See the peak level of each playing
 
 Click **History** (⇧⌘H) to compare apps, or the chart icon next to an app to focus on it. History keeps collecting while the app runs, including with the mixer window closed. Quit to stop collection.
 
+- Hold the **right mouse button** and drag across the graph in either direction. Release to fill the graph with the highlighted time range, down to a single second. Press **Esc** during the drag to cancel.
 - Scroll or pinch over a peak to zoom around its timestamp. Double-click to zoom in, or Option-double-click to zoom out. Drag or scroll horizontally to pan. **Live** returns to the present.
-- The slider, magnifying glasses, time menu, and keyboard shortcuts (⌘= and ⌘−) zoom from 15 seconds to 24 hours. These controls keep the newest samples in view while live and center the displayed interval while paused.
+- The slider, magnifying glasses, time menu, and keyboard shortcuts (⌘= and ⌘−) zoom from 1 second to 24 hours. These controls keep the newest samples in view while live and center the displayed interval while paused.
 - Hover over the graph to read each app’s peak and the time it occurred. Click an app in the legend to isolate its line. Click it again to return to the combined graph.
 - Each point represents the highest measured signal in the indicated time interval. Intervals align to the clock so completed peaks stay stable as the live view advances. Gaps indicate no recorded activity. Uncheck **Include muted** to exclude signals muted by this mixer. Levels are measured before the Mac’s system volume control.
 - The app stores one-second peaks, timestamps, app names and identifiers, and mute state locally in `~/Library/Application Support/Application Sound Control/Levels.sqlite`. It keeps a rolling day across launches and prunes old entries while running. The trash button clears all saved history after confirmation.

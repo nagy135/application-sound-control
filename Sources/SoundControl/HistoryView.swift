@@ -12,13 +12,13 @@ struct HistoryView: View {
     private var duration: Int { timeline.duration }
     private var range: TimeRange { timeline.range }
     private var cursor: Int? {
-        pointer.map { timeline.bucket(at: $0) }
+        timeline.selection == nil ? pointer.map { timeline.bucket(at: $0) } : nil
     }
     @State private var error: String?
     @State private var confirmClear = false
     @State private var palette: [String: Int] = [:]
     private let colors: [Color] = [.teal, .indigo, .orange, .pink, .blue, .green, .purple, .brown]
-    private let presets = [15, 60, 300, 900, 3600, 21600, 86400]
+    private let presets = [1, 5, 15, 60, 300, 900, 3600, 21600, 86400]
 
     private var shown: [SoundTrack] { tracks.filter { mixer.focusedApp == nil || $0.id == mixer.focusedApp } }
     private func color(_ id: String) -> Color { colors[(palette[id] ?? 0) % colors.count] }
@@ -45,24 +45,28 @@ struct HistoryView: View {
             .padding(.horizontal, 22).padding(.vertical, 16)
             Divider()
             VStack(spacing: 14) {
-                controls
+                controls.disabled(timeline.selection != nil)
                 if let message = error ?? mixer.historyError {
                     Text(message).foregroundStyle(.orange)
                 }
                 plot
                 HStack {
-                    if let cursor {
+                    if let seconds = timeline.selectedSeconds {
+                        Text(time(seconds.lowerBound) + " – " + time(seconds.upperBound))
+                        Text("·  " + spanLabel(seconds.count) + "  ·  Esc to cancel")
+                    } else if let cursor {
                         let seconds = range.interval(cursor)
                         Text(time(seconds.lowerBound))
                         if seconds.count > 1 {
                             Text("– " + time(seconds.upperBound - 1))
                         }
                     } else {
-                        Text("Scroll or pinch to zoom  ·  Drag to pan  ·  Double-click to zoom in")
+                        Text("Right-drag to zoom to a range  ·  Drag to pan  ·  Scroll or pinch to zoom")
                     }
                     Spacer()
                     Text("Peak per \(range.step)s")
                 }
+                .lineLimit(1).minimumScaleFactor(0.85)
                 .font(.callout).monospacedDigit().foregroundStyle(.secondary)
             }
             .padding(.horizontal, 22).padding(.vertical, 16)
@@ -206,6 +210,7 @@ struct HistoryView: View {
                 : timeline.start
             let step = Double(range.step) * scale
             let highlight = cursor
+            let divisions = min(4, range.width)
             ZStack(alignment: .topLeading) {
                 ForEach(0...4, id: \.self) { tick in
                     let y = height * CGFloat(tick) / 4
@@ -213,14 +218,14 @@ struct HistoryView: View {
                     Rectangle().fill(.secondary.opacity(0.18)).frame(width: width, height: 1)
                         .offset(x: 40, y: y)
                 }
-                ForEach(0...4, id: \.self) { tick in
-                    let second = range.start + tick * range.width / 4
+                ForEach(0...divisions, id: \.self) { tick in
+                    let second = range.start + tick * range.width / divisions
                     let label = Date(timeIntervalSince1970: Double(second))
-                    let x = 40 + width * CGFloat(tick) / 4
+                    let x = 40 + width * CGFloat(tick) / CGFloat(divisions)
                     Rectangle().fill(.secondary.opacity(0.10)).frame(width: 1, height: height).offset(x: x)
                     Text(label, format: .dateTime.hour().minute().second())
-                        .frame(width: 100, alignment: tick == 0 ? .leading : tick == 4 ? .trailing : .center)
-                        .offset(x: x - (tick == 0 ? 0 : tick == 4 ? 100 : 50), y: height + 10)
+                        .frame(width: 100, alignment: tick == 0 ? .leading : tick == divisions ? .trailing : .center)
+                        .offset(x: x - (tick == 0 ? 0 : tick == divisions ? 100 : 50), y: height + 10)
                 }
                 Canvas { context, size in
                     for track in shown {
@@ -262,7 +267,10 @@ struct HistoryView: View {
                 .overlay {
                     TimelineInput(zoom: { factor, anchor in
                         resize(timeline.span * factor, anchor: anchor)
-                    }, pan: pan, hover: { pointer = $0 })
+                    }, pan: pan, hover: { pointer = $0 }, preview: { timeline.selection = $0 }, commit: {
+                        timeline.zoomToSelection()
+                        redraw()
+                    })
                 }
                 .overlay {
                     if shown.isEmpty {
@@ -275,7 +283,17 @@ struct HistoryView: View {
                     }
                 }
                 .overlay(alignment: .leading) {
-                    if let pointer {
+                    if let selection = timeline.selection {
+                        let left = selection.lowerBound * width
+                        let right = selection.upperBound * width
+                        Rectangle()
+                            .fill(Color.accentColor.opacity(0.2))
+                            .overlay(alignment: .leading) { Rectangle().fill(Color.accentColor).frame(width: 1) }
+                            .overlay(alignment: .trailing) { Rectangle().fill(Color.accentColor).frame(width: 1) }
+                            .frame(width: right - left)
+                            .offset(x: left)
+                            .allowsHitTesting(false)
+                    } else if let pointer {
                         Rectangle().fill(.primary.opacity(0.45)).frame(width: 1)
                             .offset(x: pointer * width).allowsHitTesting(false)
                     }

@@ -41,8 +41,8 @@ private let c = Source(id: "c", name: "Call", iconPath: nil)
 
 @Test func zoomBounds() {
     let now = 100_000
-    let range = TimeRange(now: now, duration: 5, ending: 2)
-    #expect(range.width == 15)
+    let range = TimeRange(now: now, duration: 0, ending: 2)
+    #expect(range.width == 1)
     #expect(range.start == now + 1 - TimeRange.day)
     let day = TimeRange(now: now, duration: 100_000, ending: now + 200)
     #expect(day.end == now + 1)
@@ -118,7 +118,7 @@ private let c = Source(id: "c", name: "Call", iconPath: nil)
     #expect(timeline.range.end == 99_994)
     let center = timeline.range.end - 30
     timeline.zoom(to: 0)
-    #expect(timeline.duration == 15)
+    #expect(timeline.duration == 1)
     timeline.zoom(to: 60)
     #expect(timeline.range.end - 30 == center)
     timeline.pan(fraction: -3000)
@@ -128,7 +128,7 @@ private let c = Source(id: "c", name: "Call", iconPath: nil)
     #expect(timeline.duration == TimeRange.day)
     timeline.zoom(to: 0.1, anchor: 0)
     #expect(timeline.range.start == 100_000 - TimeRange.day)
-    timeline.pan(fraction: 10_000)
+    timeline.pan(fraction: Double(TimeRange.day))
     #expect(timeline.live)
 }
 

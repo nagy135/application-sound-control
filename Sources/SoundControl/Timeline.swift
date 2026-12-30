@@ -3,10 +3,11 @@ import Foundation
 /// Keep fractional positions between small trackpad events. The graph resolves
 /// to whole seconds only when requesting the visible samples.
 struct Timeline {
-    static let minimum = 15
+    static let minimum = 1
     private(set) var now: Int
     private(set) var span: Double
     private(set) var ending: Double?
+    var selection: ClosedRange<Double>?
     var live: Bool { ending == nil }
     var duration: Int { Int(span.rounded()) }
     var start: Double { (ending ?? Double(now + 1)) - span }
@@ -27,8 +28,29 @@ struct Timeline {
     }
 
     mutating func tick(_ second: Int) {
+        // Keep the timestamps under a right drag fixed, even in Live mode.
+        guard selection == nil, second != now else { return }
         now = second
         if let ending { move(to: ending) }
+    }
+
+    // Include every recorded second touched by the selection. Preview and
+    // release use the same bounds, including on fractional zoom levels.
+    var selectedSeconds: Range<Int>? {
+        guard let selection, selection.lowerBound < selection.upperBound else { return nil }
+        let first = Int(floor(start + span * selection.lowerBound))
+        let end = Int(ceil(start + span * selection.upperBound))
+        let visible = range
+        let lower = min(visible.end - 1, max(visible.start, first))
+        return lower..<min(visible.end, max(lower + 1, end))
+    }
+
+    mutating func zoomToSelection() {
+        defer { selection = nil }
+        guard let seconds = selectedSeconds else { return }
+        span = Double(seconds.count)
+        // Inspect a fixed interval even if the drag finished at the live edge.
+        ending = Double(seconds.upperBound)
     }
 
     mutating func move(to end: Double) {
