@@ -6,7 +6,7 @@ private enum Filter: String, CaseIterable {
 
 struct MixerView: View {
     let mixer: Mixer
-    @Environment(\.openWindow) private var openWindow
+    let history: HistorySession
     @State private var query = ""
     @State private var filter = Filter.all
     @FocusState private var searching: Bool
@@ -26,7 +26,7 @@ struct MixerView: View {
                     ForEach(Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
                 .labelsHidden().pickerStyle(.segmented).frame(width: 235)
-                Button { showHistory(nil) } label: { Label("History", systemImage: "chart.xyaxis.line") }
+                Button { history.show() } label: { Label("History", systemImage: "chart.xyaxis.line") }
                     .keyboardShortcut("h", modifiers: [.command, .shift])
                 Spacer()
                 HStack(spacing: 6) {
@@ -69,7 +69,7 @@ struct MixerView: View {
                         SourceRow(source: source, peak: mixer.peaks[source.id],
                                   muted: mixer.selection.muted(source.id), all: mixer.selection.all,
                                   playing: mixer.playing.contains(source.id), last: mixer.lastSound[source.id],
-                                  history: { showHistory(source.id) }) {
+                                  history: { showHistory(for: source.id) }) {
                             mixer.toggle(source.id)
                         }
                         .disabled(mixer.busy)
@@ -99,11 +99,21 @@ struct MixerView: View {
         }
         .frame(minWidth: 595, minHeight: 410)
         .background(Button("Find") { searching = true }.keyboardShortcut("f").hidden())
+        .disabled(history.isPresented)
+        .allowsHitTesting(!history.isPresented)
+        .accessibilityHidden(history.isPresented)
+        .overlay {
+            HistoryView(mixer: mixer, session: history)
+        }
+        .onChange(of: history.isPresented) { _, visible in
+            if visible { searching = false }
+        }
+        .onDisappear { history.close() }
     }
 
-    private func showHistory(_ id: String?) {
-        mixer.focusedApp = id
-        openWindow(id: "history")
+    private func showHistory(for id: String) {
+        let last = mixer.playing.contains(id) ? nil : mixer.lastSound[id]
+        history.show(for: id, lastSound: last)
     }
 
     private var header: some View {

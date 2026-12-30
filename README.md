@@ -11,7 +11,9 @@ A native SwiftUI mixer for macOS 26 or later. See the peak level of each playing
 
 ## Sound history
 
-Click **History** (⇧⌘H) to compare apps, or the chart icon next to an app to focus on it. History keeps collecting while the app runs, including with the mixer window closed. Quit to stop collection.
+Click **History** (⇧⌘H) to open the graph inside the mixer, or click the chart icon next to an app to focus on its latest activity. Click **×** or press **Esc** to return to the mixer. Reopening **History** restores the selected app, zoom, live or paused view, and **Include muted** setting for the current session.
+
+The menu bar’s **Sound History** opens the same panel, even if the mixer window is closed. **Open Application Sound Control** takes you straight to the mixer. History keeps collecting while the app runs. Quit to stop collection.
 
 - Drag the divider below the graph up to see more applications or down to enlarge the graph. History remembers the split when you resize or reopen the window.
 - Hold the **right mouse button** and drag across the graph in either direction. Release to fill the graph with the highlighted time range, down to a single second. Press **Esc** during the drag to cancel.

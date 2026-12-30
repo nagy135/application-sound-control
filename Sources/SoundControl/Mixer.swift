@@ -78,7 +78,6 @@ final class Mixer {
         self.history = history
     }
 
-    var focusedApp: String?
     private(set) var playing: Set<String> = []
     private(set) var lastSound: [String: Double] = [:]
     private(set) var historyError: String?

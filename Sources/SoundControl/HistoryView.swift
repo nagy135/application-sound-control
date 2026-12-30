@@ -2,20 +2,19 @@ import SwiftUI
 
 struct HistoryView: View {
     let mixer: Mixer
+    @Bindable var session: HistorySession
     @Environment(\.displayScale) private var displayScale
-    @State private var timeline = Timeline(now: Int(Date.now.timeIntervalSince1970))
     @State private var buffer = HistoryBuffer()
-    @State private var fromLegend = false
-    @State private var includeMuted = true
+    @State private var topTrack: String?
     @State private var tracks: [SoundTrack] = []
     @AppStorage("historyListFraction") private var listFraction = 0.46
     @State private var listDrag: CGFloat = 0
     @State private var hoveringDivider = false
     @State private var pointer: Double?
-    private var duration: Int { timeline.duration }
-    private var range: TimeRange { timeline.range }
+    private var duration: Int { session.timeline.duration }
+    private var range: TimeRange { session.timeline.range }
     private var cursor: Int? {
-        timeline.selection == nil ? pointer.map { timeline.bucket(at: $0) } : nil
+        session.timeline.selection == nil ? pointer.map { session.timeline.bucket(at: $0) } : nil
     }
     @State private var error: String?
     @State private var confirmClear = false
@@ -23,63 +22,97 @@ struct HistoryView: View {
     private let colors: [Color] = [.teal, .indigo, .orange, .pink, .blue, .green, .purple, .brown]
     private let presets = [1, 5, 15, 60, 300, 900, 3600, 21600, 86400]
 
-    private var shown: [SoundTrack] { tracks.filter { mixer.focusedApp == nil || $0.id == mixer.focusedApp } }
+    private var shown: [SoundTrack] { tracks.filter { session.focusedApp == nil || $0.id == session.focusedApp } }
     private func color(_ id: String) -> Color { colors[(palette[id] ?? 0) % colors.count] }
     private var focusName: String? {
-        guard let id = mixer.focusedApp else { return nil }
+        guard let id = session.focusedApp else { return nil }
         return tracks.first { $0.id == id }?.name ?? mixer.sources.first { $0.id == id }?.name ?? "Selected app"
     }
 
     var body: some View {
+        if session.isPresented {
+            ZStack {
+                Color.black.opacity(0.28)
+                    .onTapGesture { session.close() }
+                    .accessibilityHidden(true)
+                GeometryReader { geometry in
+                    panel(compact: geometry.size.height < 520)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(.background)
+                        .clipShape(RoundedRectangle(cornerRadius: 16))
+                        .shadow(color: .black.opacity(0.22), radius: 12, y: 4)
+                }
+                .padding(12)
+            }
+        }
+    }
+
+    private func panel(compact: Bool) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(focusName ?? "All apps").font(.title2.bold()).lineLimit(1)
-                    Text("Peak level · dBFS").foregroundStyle(.secondary)
+                    Text("Sound History").font(.title2.bold())
+                    HStack(spacing: 4) {
+                        Text(focusName ?? "All apps").lineLimit(1)
+                        Text("· dBFS").fixedSize()
+                    }.foregroundStyle(.secondary)
                 }
                 if focusName != nil {
-                    Button("All Apps") { mixer.focusedApp = nil }
+                    Button("All Apps") { session.focusedApp = nil }
                 }
                 Spacer()
-                Toggle("Include muted", isOn: $includeMuted)
+                Toggle("Include muted", isOn: $session.includeMuted)
                 Button { confirmClear = true } label: { Image(systemName: "trash") }
                     .help("Clear 24-hour history").accessibilityLabel("Clear history")
+                Button(action: session.close) {
+                    Image(systemName: "xmark.circle.fill").font(.title)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                // The plot handles Escape itself while selecting a range.
+                .keyboardShortcut(session.timeline.selection == nil ? .cancelAction : nil)
+                .help("Close History (Esc)").accessibilityLabel("Close History")
             }
-            .padding(.horizontal, 22).padding(.vertical, 16)
+            .padding(.horizontal, 18).padding(.vertical, compact ? 10 : 14)
             Divider()
             if let message = error ?? mixer.historyError {
-                Text(message).foregroundStyle(.orange).padding(.top, 8)
+                Text(message).foregroundStyle(.orange).lineLimit(compact ? 1 : 2)
+                    .help(message).padding(.horizontal, 18).padding(.top, 8)
             }
             historyPanes
-            Divider()
-            HStack {
-                Label("Last 24 hours on this Mac", systemImage: "clock")
-                Spacer()
-                Text("Levels only · No audio saved")
-            }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 22).padding(.vertical, 10)
+            if !compact {
+                Divider()
+                HStack {
+                    Label("Last 24 hours on this Mac", systemImage: "clock")
+                    Spacer()
+                    Text("Levels only · No audio saved")
+                }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 22).padding(.vertical, 10)
+            }
         }
-        .frame(minWidth: 690)
+        .onDisappear {
+            pointer = nil
+            listDrag = 0
+            hoveringDivider = false
+            confirmClear = false
+        }
         .task {
+            redraw()
             while !Task.isCancelled {
                 await load()
                 try? await Task.sleep(for: .seconds(1))
             }
         }
-        .onChange(of: includeMuted) { redraw() }
-        .onChange(of: mixer.focusedApp) { _, id in
-            if let id, !fromLegend { jumpToLast(id) }
-            fromLegend = false
-        }
-        .onAppear { if let id = mixer.focusedApp { jumpToLast(id) } }
+        .onChange(of: session.includeMuted) { redraw() }
         .confirmationDialog("Clear sound history for all apps?", isPresented: $confirmClear) {
             Button("Clear History", role: .destructive) {
                 Task {
                     do {
                         try await mixer.clearHistory()
                         tracks = []
-                        mixer.focusedApp = nil
+                        session.focusedApp = nil
                         buffer = HistoryBuffer()
-                        timeline.follow()
+                        session.timeline.follow()
                         await load()
                     } catch { self.error = error.localizedDescription }
                 }
@@ -132,11 +165,11 @@ struct HistoryView: View {
     }
 
     private var graph: some View {
-        VStack(spacing: 14) {
-            controls.disabled(timeline.selection != nil)
+        VStack(spacing: 10) {
+            controls.disabled(session.timeline.selection != nil)
             plot
             HStack {
-                if let seconds = timeline.selectedSeconds {
+                if let seconds = session.timeline.selectedSeconds {
                     Text(time(seconds.lowerBound) + " – " + time(seconds.upperBound))
                     Text("·  " + spanLabel(seconds.count) + "  ·  Esc to cancel")
                 } else if let cursor {
@@ -154,17 +187,8 @@ struct HistoryView: View {
             .lineLimit(1).minimumScaleFactor(0.85)
             .font(.callout).monospacedDigit().foregroundStyle(.secondary)
         }
-        .padding(.horizontal, 22).padding(.vertical, 16)
+        .padding(.horizontal, 18).padding(.vertical, 12)
         .background(.background)
-    }
-
-    private func jumpToLast(_ id: String) {
-        let now = Int(Date.now.timeIntervalSince1970)
-        if let last = mixer.lastSound[id], !mixer.playing.contains(id),
-           Int(last) < now - duration {
-            timeline.move(to: last + timeline.span / 2)
-        } else { timeline.follow() }
-        redraw()
     }
 
     private func load() async {
@@ -175,14 +199,14 @@ struct HistoryView: View {
             let batch = try await mixer.history.samples(in: interval)
             guard !Task.isCancelled, target === buffer else { return }
             target.replace(interval, with: batch)
-            timeline.tick(now)
+            session.timeline.tick(now)
             redraw()
             error = nil
         } catch { self.error = error.localizedDescription }
     }
 
     private func redraw() {
-        let result = buffer.tracks(range, includeMuted: includeMuted)
+        let result = buffer.tracks(range, includeMuted: session.includeMuted)
         let order = Dictionary(uniqueKeysWithValues: mixer.sources.enumerated().map { ($1.id, $0) })
         let active = mixer.playing
         tracks = result.sorted {
@@ -196,7 +220,7 @@ struct HistoryView: View {
 
     private func pan(_ fraction: Double) {
         let old = range
-        timeline.pan(fraction: fraction)
+        session.timeline.pan(fraction: fraction)
         if old != range { redraw() }
     }
 
@@ -204,7 +228,7 @@ struct HistoryView: View {
 
     private func resize(_ seconds: Double, anchor: Double? = nil) {
         let old = range
-        timeline.zoom(to: seconds, anchor: anchor)
+        session.timeline.zoom(to: seconds, anchor: anchor)
         if old != range { redraw() }
     }
 
@@ -222,14 +246,14 @@ struct HistoryView: View {
             Button { pan(-0.5) } label: { Image(systemName: "chevron.left") }
                 .accessibilityLabel("Earlier").disabled(duration == TimeRange.day)
             Button { pan(0.5) } label: { Image(systemName: "chevron.right") }
-                .accessibilityLabel("Later").disabled(timeline.live)
-            Button { timeline.follow(); redraw() } label: {
-                Label("Live", systemImage: "circle.fill").foregroundStyle(timeline.live ? Color.teal : .secondary)
+                .accessibilityLabel("Later").disabled(session.timeline.live)
+            Button { session.timeline.follow(); redraw() } label: {
+                Label("Live", systemImage: "circle.fill").foregroundStyle(session.timeline.live ? Color.teal : .secondary)
             }.help("Return to the latest activity")
             Spacer()
             Button { zoom(duration * 2) } label: { Image(systemName: "minus.magnifyingglass") }
                 .accessibilityLabel("Zoom out").keyboardShortcut("-").disabled(duration == TimeRange.day)
-            Slider(value: Binding(get: { -log(timeline.span) }, set: { resize(exp(-$0)) }),
+            Slider(value: Binding(get: { -log(session.timeline.span) }, set: { resize(exp(-$0)) }),
                    in: -log(Double(TimeRange.day)) ... -log(Double(Timeline.minimum)))
                 .frame(minWidth: 80, maxWidth: 150).accessibilityLabel("Zoom")
                 .accessibilityValue(spanLabel(duration))
@@ -241,7 +265,7 @@ struct HistoryView: View {
                 }
             } label: {
                 Text(spanLabel(duration)).monospacedDigit()
-            }.frame(width: 132).accessibilityLabel("Time span").accessibilityValue(spanLabel(duration))
+            }.frame(width: 116).accessibilityLabel("Time span").accessibilityValue(spanLabel(duration))
         }.buttonStyle(.bordered)
     }
 
@@ -249,17 +273,17 @@ struct HistoryView: View {
         GeometryReader { geo in
             let width = max(1, geo.size.width - 47)
             let height = max(1, geo.size.height - 30)
-            let range = timeline.range
-            let scale = width / timeline.span
+            let range = session.timeline.range
+            let scale = width / session.timeline.span
             // Move the entire live trace by whole display pixels. A static peak
             // then keeps the same antialiasing while the clock scrolls past it.
             let pixelRate = scale * displayScale
-            let start = timeline.live
-                ? (timeline.start * pixelRate).rounded() / pixelRate
-                : timeline.start
+            let start = session.timeline.live
+                ? (session.timeline.start * pixelRate).rounded() / pixelRate
+                : session.timeline.start
             let step = Double(range.step) * scale
             let highlight = cursor
-            let divisions = min(4, range.width)
+            let divisions = min(width < 550 ? 3 : 4, range.width)
             ZStack(alignment: .topLeading) {
                 ForEach(0...4, id: \.self) { tick in
                     let y = height * CGFloat(tick) / 4
@@ -315,9 +339,9 @@ struct HistoryView: View {
                 .clipped()
                 .overlay {
                     TimelineInput(zoom: { factor, anchor in
-                        resize(timeline.span * factor, anchor: anchor)
-                    }, pan: pan, hover: { pointer = $0 }, preview: { timeline.selection = $0 }, commit: {
-                        timeline.zoomToSelection()
+                        resize(session.timeline.span * factor, anchor: anchor)
+                    }, pan: pan, hover: { pointer = $0 }, preview: { session.timeline.selection = $0 }, commit: {
+                        session.timeline.zoomToSelection()
                         redraw()
                     })
                 }
@@ -332,7 +356,7 @@ struct HistoryView: View {
                     }
                 }
                 .overlay(alignment: .leading) {
-                    if let selection = timeline.selection {
+                    if let selection = session.timeline.selection {
                         let left = selection.lowerBound * width
                         let right = selection.upperBound * width
                         Rectangle()
@@ -350,7 +374,7 @@ struct HistoryView: View {
                 .offset(x: 40)
             }
             .font(.caption).monospacedDigit().foregroundStyle(.secondary)
-        }.frame(minHeight: 140)
+        }.frame(minHeight: 76)
     }
 
     private func selectedPoint(_ track: SoundTrack) -> SoundPoint? {
@@ -372,8 +396,7 @@ struct HistoryView: View {
                     ForEach(tracks) { track in
                         let sample = selectedPoint(track)
                         Button {
-                            fromLegend = true
-                            mixer.focusedApp = mixer.focusedApp == track.id ? nil : track.id
+                            session.focusedApp = session.focusedApp == track.id ? nil : track.id
                         } label: {
                             HStack {
                                 Circle().fill(color(track.id)).frame(width: 9, height: 9)
@@ -387,11 +410,13 @@ struct HistoryView: View {
                             .monospacedDigit().padding(.vertical, 5).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .opacity(mixer.focusedApp == nil || mixer.focusedApp == track.id ? 1 : 0.5)
+                        .opacity(session.focusedApp == nil || session.focusedApp == track.id ? 1 : 0.5)
                         .help("Click to isolate this app or show all apps")
                     }
                 }
+                .scrollTargetLayout()
             }
+            .scrollPosition(id: $topTrack)
         }.padding(.horizontal, 22).padding(.top, 6).padding(.bottom, 12)
     }
 }
@@ -400,20 +425,26 @@ struct HistoryView: View {
 // visible divider, even if a small window has clamped it to a minimum.
 struct HistorySplit {
     static let dividerHeight: CGFloat = 16
-    private static let minimumGraph: CGFloat = 250
-    private static let minimumList: CGFloat = 135
-    static let minimumHeight = minimumGraph + dividerHeight + minimumList
+    private static let compactGraph: CGFloat = 184
+    private static let compactList: CGFloat = 84
+    static let minimumHeight = compactGraph + dividerHeight + compactList
+
+    private let minimumGraph: CGFloat
+    private let minimumList: CGFloat
 
     private let available: CGFloat
     private let initial: CGFloat
 
     init(height: CGFloat, fraction: Double) {
         available = max(height, Self.minimumHeight) - Self.dividerHeight
-        initial = min(available - Self.minimumGraph, max(Self.minimumList, available * fraction))
+        // Make room for both panes even at the mixer's smallest window size.
+        minimumGraph = min(250, max(Self.compactGraph, available * 0.55))
+        minimumList = min(135, max(Self.compactList, available * 0.28))
+        initial = min(available - minimumGraph, max(minimumList, available * fraction))
     }
 
     func listHeight(translation: CGFloat) -> CGFloat {
-        min(available - Self.minimumGraph, max(Self.minimumList, initial - translation))
+        min(available - minimumGraph, max(minimumList, initial - translation))
     }
 
     func fraction(after translation: CGFloat) -> Double {

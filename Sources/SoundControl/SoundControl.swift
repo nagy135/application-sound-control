@@ -20,11 +20,12 @@ import SwiftUI
 struct SoundControl: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     private var mixer: Mixer { delegate.mixer }
+    @State private var history = HistorySession()
     @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
         Window("Application Sound Control", id: "mixer") {
-            MixerView(mixer: mixer)
+            MixerView(mixer: mixer, history: history)
         }
         .defaultSize(width: 640, height: 600)
         .windowResizability(.contentMinSize)
@@ -38,19 +39,14 @@ struct SoundControl: App {
             }
         }
 
-        Window("Sound History", id: "history") {
-            HistoryView(mixer: mixer)
-        }
-        .defaultSize(width: 940, height: 820)
-        .windowResizability(.contentMinSize)
-
         MenuBarExtra {
             Button("Sound History") {
-                mixer.focusedApp = nil
-                openWindow(id: "history")
+                history.show()
+                openWindow(id: "mixer")
                 NSApp.activate(ignoringOtherApps: true)
             }
             Button("Open Application Sound Control") {
+                history.close()
                 openWindow(id: "mixer")
                 NSApp.activate(ignoringOtherApps: true)
             }

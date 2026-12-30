@@ -20,3 +20,12 @@ import Testing
     let small = HistorySplit(height: HistorySplit.minimumHeight, fraction: 0.2)
     #expect(small.listHeight(translation: -1000) == small.listHeight(translation: 1000))
 }
+
+@Test func compactHistoryLeavesRoomForPlotAndList() {
+    let split = HistorySplit(height: 320, fraction: 0.46)
+    let smallestList = split.listHeight(translation: 1000)
+    let largestList = split.listHeight(translation: -1000)
+    #expect(smallestList >= 84)
+    #expect(largestList > smallestList)
+    #expect(320 - HistorySplit.dividerHeight - largestList >= 184)
+}
