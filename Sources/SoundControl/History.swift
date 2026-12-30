@@ -19,13 +19,33 @@ struct TimeRange: Equatable, Sendable {
     let start: Int
     let end: Int // exclusive
     var width: Int { end - start }
-    var step: Int { (width + 599) / 600 }
-    var count: Int { (width + step - 1) / step }
+    let step: Int
+
+    // A given second must stay in the same peak group while the view moves.
+    // Only the two partial intervals at the edges can change membership.
+    private var origin: Int { start - start % step }
+    var count: Int { (end - origin + step - 1) / step }
+
+    func bucket(containing second: Int) -> Int {
+        min(count - 1, max(0, second - origin) / step)
+    }
+
+    func interval(_ index: Int) -> Range<Int> {
+        let lower = origin + index * step
+        return max(start, lower)..<min(end, lower + step)
+    }
+
+    init(start: Int, end: Int, span: Int) {
+        self.start = start
+        self.end = end
+        // Derive resolution from zoom, independent of fractional pan rounding.
+        step = (span + 599) / 600
+    }
 
     init(now: Int, duration: Int, ending: Int? = nil) {
-        let span = min(Self.day, max(15, duration))
-        end = min(now + 1, max(now + 1 - Self.day + span, ending ?? now + 1))
-        start = end - span
+        let span = min(Self.day, max(Timeline.minimum, duration))
+        let end = min(now + 1, max(now + 1 - Self.day + span, ending ?? now + 1))
+        self.init(start: end - span, end: end, span: span)
     }
 }
 
@@ -135,26 +155,20 @@ actor HistoryStore {
         return times
     }
 
-    func tracks(_ range: TimeRange, includeMuted: Bool) throws -> [SoundTrack] {
-        var tracks: [String: SoundTrack] = [:]
-        // SQLite returns the other columns from the row containing max(db).
-        // Keep the actual time of each peak even at the widest zoom.
+    func samples(in interval: Range<Int>) throws -> [String: SampleSeries] {
+        var batch: [String: SampleSeries] = [:]
         try database().rows("""
-            SELECT app, name, t, max(db), muted, (t - \(range.start)) / \(range.step) AS bucket
-            FROM levels WHERE t >= \(range.start) AND t < \(range.end) \(includeMuted ? "" : "AND muted = 0")
-            GROUP BY app, bucket
+            SELECT app, name, t, db, muted FROM levels
+            WHERE t >= \(interval.lowerBound) AND t < \(interval.upperBound) ORDER BY t
             """) { stmt in
             let id = String(cString: sqlite3_column_text(stmt, 0))
-            let second = Int(sqlite3_column_int64(stmt, 2))
-            if tracks[id] == nil {
-                tracks[id] = SoundTrack(id: id, name: String(cString: sqlite3_column_text(stmt, 1)), last: second)
-            }
-            let bucket = Int(sqlite3_column_int(stmt, 5))
-            tracks[id]?.points[bucket] = SoundPoint(second: second, db: sqlite3_column_double(stmt, 3),
-                                                   muted: sqlite3_column_int(stmt, 4) != 0)
-            if second > (tracks[id]?.last ?? 0) { tracks[id]?.last = second }
+            let point = SoundPoint(second: Int(sqlite3_column_int64(stmt, 2)),
+                                   db: sqlite3_column_double(stmt, 3),
+                                   muted: sqlite3_column_int(stmt, 4) != 0)
+            batch[id, default: SampleSeries(name: String(cString: sqlite3_column_text(stmt, 1)))]
+                .samples.append(point)
         }
-        return tracks.values.sorted { $0.last == $1.last ? $0.id < $1.id : $0.last > $1.last }
+        return batch
     }
 
     func clear() throws { try database().run("DELETE FROM levels") }

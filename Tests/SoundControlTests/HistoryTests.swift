@@ -47,7 +47,7 @@ private let c = Source(id: "c", name: "Call", iconPath: nil)
     let day = TimeRange(now: now, duration: 100_000, ending: now + 200)
     #expect(day.end == now + 1)
     #expect(day.width == 86400)
-    #expect(day.count == 600)
+    #expect(day.count == 601) // Both edges contain partial intervals.
     #expect(TimeRange(now: now, duration: 300).step == 1)
 }
 
@@ -70,19 +70,147 @@ private let c = Source(id: "c", name: "Call", iconPath: nil)
     let times = try await reopened.recent(now: now)
     #expect(times == ["a": 199_991, "b": 199_994, "c": 199_999])
     let range = TimeRange(now: now, duration: 15)
-    let tracks = try await reopened.tracks(range, includeMuted: false)
+    let buffer = HistoryBuffer()
+    let interval = buffer.interval(now: now)
+    buffer.replace(interval, with: try await reopened.samples(in: interval))
+    let tracks = buffer.tracks(range, includeMuted: false).sorted { $0.last > $1.last }
     #expect(tracks.map(\.id) == ["b", "a"])
     let sample = try #require(tracks.last?.points[5])
     #expect(abs(sample.db + 7.9588) < 0.001)
     #expect(tracks.first?.points[6] == nil)
-    let full = try await reopened.tracks(TimeRange(now: now, duration: 86400), includeMuted: true)
+    let day = TimeRange(now: now, duration: 86400)
+    let full = buffer.tracks(day, includeMuted: true)
+        .sorted { $0.last > $1.last }
     #expect(full.count == 3)
-    #expect(full.last?.points[599]?.muted == true)
-    #expect(full[1].points[599]?.second == 199_994)
-    #expect(full[1].points[599]?.db == 0)
+    #expect(full.last?.points[day.bucket(containing: 199_991)]?.muted == true)
+    #expect(full[1].points[day.bucket(containing: 199_994)]?.second == 199_994)
+    #expect(full[1].points[day.bucket(containing: 199_994)]?.db == 0)
     try await reopened.save([], now: now + 86400)
     #expect(try await reopened.recent(now: now).isEmpty)
     try await reopened.save(samples, now: now)
     try await reopened.clear()
     #expect(try await reopened.recent(now: now).isEmpty)
+}
+
+@Test func pointerZoomPreservesOlderPeaksAndIgnoresLiveTicks() {
+    var timeline = Timeline(now: 99_999)
+    let target = timeline.range.start + 75
+    timeline.zoom(to: 120, anchor: 0.25)
+    #expect(!timeline.live)
+    #expect(timeline.range.start + 30 == target)
+    timeline.tick(100_006)
+    #expect(timeline.range.start + 30 == target)
+    for _ in 0..<120 {
+        timeline.zoom(to: timeline.span * 0.996, anchor: 0.25)
+    }
+    #expect(abs(Double(timeline.range.start - target) + timeline.span / 4) <= 1)
+    timeline.zoom(to: 300, anchor: 0.25)
+    #expect(timeline.range.start + 75 == target)
+    timeline.follow()
+    timeline.zoom(to: 60)
+    #expect(timeline.live)
+    #expect(timeline.range.end == 100_007)
+}
+
+@Test func smallDragDeltasReversalAndLimits() {
+    var timeline = Timeline(now: 99_999, duration: 60)
+    for _ in 0..<100 { timeline.pan(fraction: -0.001) }
+    #expect(timeline.range.end == 99_994)
+    let center = timeline.range.end - 30
+    timeline.zoom(to: 0)
+    #expect(timeline.duration == 15)
+    timeline.zoom(to: 60)
+    #expect(timeline.range.end - 30 == center)
+    timeline.pan(fraction: -3000)
+    #expect(timeline.range.start == 100_000 - TimeRange.day)
+    timeline.zoom(to: 999_999)
+    #expect(timeline.live)
+    #expect(timeline.duration == TimeRange.day)
+    timeline.zoom(to: 0.1, anchor: 0)
+    #expect(timeline.range.start == 100_000 - TimeRange.day)
+    timeline.pan(fraction: 10_000)
+    #expect(timeline.live)
+}
+
+@Test func cacheMergesAndExpiresWithoutLosingPeakTime() throws {
+    let buffer = HistoryBuffer()
+    let now = 200_000
+    let first = SoundPoint(second: now - 80, db: -9, muted: false)
+    let peak = SoundPoint(second: now - 1, db: -1, muted: true)
+    let revised = SoundPoint(second: now - 1, db: -3, muted: false)
+    let next = SoundPoint(second: now, db: -11, muted: false)
+    buffer.replace(buffer.interval(now: now), with: ["a": SampleSeries(name: "Player", samples: [first, peak])])
+    let tail = buffer.interval(now: now + 1)
+    #expect(tail == now - 2 ..< now + 2)
+    buffer.replace(tail, with: ["a": SampleSeries(name: "Player", samples: [revised, next])])
+    let wide = TimeRange(now: now + 1, duration: TimeRange.day)
+    let track = try #require(buffer.tracks(wide, includeMuted: true).first)
+    #expect(track.points[wide.bucket(containing: now - 1)] == revised)
+    #expect(track.last == now)
+    let close = TimeRange(now: now + 1, duration: 180)
+    let detail = try #require(buffer.tracks(close, includeMuted: true).first)
+    #expect(detail.points.count == 3)
+    #expect(detail.points[98] == first)
+    let later = now + TimeRange.day + 2
+    buffer.replace(buffer.interval(now: later), with: [:])
+    #expect(buffer.tracks(TimeRange(now: later, duration: TimeRange.day), includeMuted: true).isEmpty)
+}
+
+@Test func denseZoomPreservesSpikesAndGaps() throws {
+    let buffer = HistoryBuffer()
+    let now = 99_999
+    let points = (13_600...now).compactMap { t -> SoundPoint? in
+        if (60_000..<60_900).contains(t) { return nil }
+        return SoundPoint(second: t, db: t == 70_000 ? -0.1 : -40, muted: false)
+    }
+    buffer.replace(buffer.interval(now: now), with: ["a": SampleSeries(name: "Player", samples: points)])
+    for width in [86400, 43200, 21000, 6000, 1200, 601, 600, 300, 30, 15] {
+        let r = TimeRange(now: now, duration: width, ending: 70_000 + width / 2)
+        let result = try #require(buffer.tracks(r, includeMuted: true).first)
+        #expect(result.points.count <= 601)
+        #expect(result.points[r.bucket(containing: 70_000)]?.second == 70_000)
+        #expect(result.points.values.allSatisfy { !(60_000..<60_900).contains($0.second) })
+    }
+}
+
+@Test func completedPeaksStayFixedAsLiveWindowSlides() throws {
+    let now = 200_000
+    // Include the 15m 11s view, plus wider intervals and a one-second view.
+    let series = SampleSeries(name: "Player", samples: (now-600...now-150).map {
+        SoundPoint(second: $0, db: -Double(($0 * 13) % 47), muted: false)
+    })
+    for width in [600, 911, 1801, 3600, 21600, 86400] {
+        let range = TimeRange(now: now, duration: width)
+        let baseline = try #require(series.track(id: "a", in: range, includeMuted: true))
+        for advance in [1, 2, 3, 5, 11] {
+            let next = TimeRange(now: now + advance, duration: width)
+            let live = try #require(series.track(id: "a", in: next, includeMuted: true))
+            for (bucket, peak) in baseline.points {
+                let seconds = range.interval(bucket)
+                guard seconds.lowerBound >= next.start, seconds.upperBound < range.end else { continue }
+                let index = next.bucket(containing: peak.second)
+                #expect(next.interval(index) == seconds)
+                #expect(live.points[index] == peak)
+            }
+        }
+    }
+}
+
+@Test func fractionalPanKeepsResolutionAndClipsPartialBuckets() {
+    var timeline = Timeline(now: 200_000)
+    timeline.zoom(to: 600.4, anchor: 0.5)
+    for _ in 0..<50 {
+        timeline.pan(fraction: -0.0005)
+        #expect(timeline.range.step == 1)
+    }
+    timeline.zoom(to: 911)
+    let r = timeline.range
+    #expect(r.step == 2)
+    #expect(r.interval(0).lowerBound == r.start)
+    #expect(r.interval(r.count - 1).upperBound == r.end)
+    #expect(timeline.bucket(at: 0) == 0)
+    #expect(timeline.bucket(at: 1) == r.count - 1)
+    for second in r.start..<r.end {
+        #expect(r.interval(r.bucket(containing: second)).contains(second))
+    }
 }
