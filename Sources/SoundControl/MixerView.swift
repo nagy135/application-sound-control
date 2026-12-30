@@ -6,6 +6,7 @@ private enum Filter: String, CaseIterable {
 
 struct MixerView: View {
     let mixer: Mixer
+    @Environment(\.openWindow) private var openWindow
     @State private var query = ""
     @State private var filter = Filter.all
     @FocusState private var searching: Bool
@@ -13,7 +14,7 @@ struct MixerView: View {
     private var filtered: [Source] {
         mixer.sources.filter { source in
             (query.isEmpty || source.name.localizedCaseInsensitiveContains(query)) &&
-            (filter == .all || (filter == .active ? source.playing : mixer.selection.muted(source.id)))
+            (filter == .all || (filter == .active ? mixer.playing.contains(source.id) : mixer.selection.muted(source.id)))
         }
     }
 
@@ -25,6 +26,8 @@ struct MixerView: View {
                     ForEach(Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
                 .labelsHidden().pickerStyle(.segmented).frame(width: 235)
+                Button { showHistory(nil) } label: { Label("History", systemImage: "chart.xyaxis.line") }
+                    .keyboardShortcut("h", modifiers: [.command, .shift])
                 Spacer()
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -39,6 +42,9 @@ struct MixerView: View {
             }
             .padding(.horizontal, 22).padding(.bottom, 16)
 
+            if let error = mixer.historyError {
+                Text("History unavailable · " + error).foregroundStyle(.orange).padding(8)
+            }
             if let warning = mixer.warning {
                 HStack {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
@@ -61,7 +67,9 @@ struct MixerView: View {
                 LazyVStack(spacing: 0) {
                     ForEach(filtered) { source in
                         SourceRow(source: source, peak: mixer.peaks[source.id],
-                                  muted: mixer.selection.muted(source.id), all: mixer.selection.all) {
+                                  muted: mixer.selection.muted(source.id), all: mixer.selection.all,
+                                  playing: mixer.playing.contains(source.id), last: mixer.lastSound[source.id],
+                                  history: { showHistory(source.id) }) {
                             mixer.toggle(source.id)
                         }
                         .disabled(mixer.busy)
@@ -89,8 +97,13 @@ struct MixerView: View {
             }
             .font(.callout).padding(.horizontal, 20).padding(.vertical, 12)
         }
-        .frame(minWidth: 545, minHeight: 410)
+        .frame(minWidth: 595, minHeight: 410)
         .background(Button("Find") { searching = true }.keyboardShortcut("f").hidden())
+    }
+
+    private func showHistory(_ id: String?) {
+        mixer.focusedApp = id
+        openWindow(id: "history")
     }
 
     private var header: some View {
@@ -125,6 +138,9 @@ private struct SourceRow: View {
     let peak: Peak?
     let muted: Bool
     let all: Bool
+    let playing: Bool
+    let last: Double?
+    let history: () -> Void
     let toggle: () -> Void
     @State private var hovering = false
 
@@ -138,11 +154,28 @@ private struct SourceRow: View {
                 }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(source.name).font(.body.weight(.medium)).lineLimit(1).help(source.name)
-                    Text(muted ? "Muted" : all ? "Allowed" : source.playing ? "Playing" : "Idle")
-                        .font(.caption).foregroundStyle(muted ? Color.orange : all || source.playing ? .teal : .secondary)
+                    HStack(spacing: 4) {
+                        if muted || all {
+                            Text(muted ? "Muted" : "Allowed")
+                                .foregroundStyle(muted ? Color.orange : .teal)
+                        }
+                        if playing {
+                            Text("Playing").foregroundStyle(.teal)
+                        } else if let last {
+                            Text("Last \(Date(timeIntervalSince1970: last).formatted(date: .omitted, time: .standard))")
+                                .foregroundStyle(.secondary)
+                        } else if !muted && !all {
+                            Text("Idle").foregroundStyle(.secondary)
+                        }
+                    }.font(.caption).lineLimit(1)
                 }
                 Spacer(minLength: 0)
             }.frame(maxWidth: .infinity)
+            Button(action: history) {
+                Image(systemName: "chart.xyaxis.line").foregroundStyle(hovering ? Color.accentColor : .secondary)
+            }
+            .buttonStyle(.plain).help("Show sound history for \(source.name)")
+            .accessibilityLabel("History for \(source.name)")
             Meter(peak: peak, muted: muted).frame(width: 210)
             Toggle("Mute \(source.name)", isOn: Binding(get: { muted }, set: { _ in toggle() }))
                 .toggleStyle(.checkbox).labelsHidden().tint(.orange).frame(width: 56)

@@ -15,8 +15,16 @@ actor Engine {
     private var meters: [String: (objects: [AudioObjectID], tap: CoreAudioTap)] = [:]
     private var previous: [Source] = []
 
-    func update(_ selection: MuteSelection, visible: Bool) throws -> Reading {
-        var sources = try ProcessList.snapshot()
+    private var changes: PlaybackChanges?
+
+    func listen(_ onChange: @escaping @Sendable () -> Void) {
+        changes = PlaybackChanges(onChange: onChange)
+    }
+
+    func update(_ selection: MuteSelection) throws -> Reading {
+        let clients = try ProcessList.read()
+        changes?.observe(Set(clients.map(\.object)))
+        var sources = ProcessList.snapshot(clients)
         // Keep a background process selectable between short bursts of audio.
         for var old in previous where !sources.contains(where: { $0.id == old.id }) {
             old.processes = old.processes.compactMap { client in
@@ -34,7 +42,7 @@ actor Engine {
             silencer = try route.map(CoreAudioTap.init(route:))
             applied = route
         }
-        let active = visible ? sources.filter(\.playing) : []
+        let active = sources.filter(\.playing)
         meters = meters.filter { id, _ in active.contains(where: { $0.id == id }) }
         var warning: String?
         for source in active {
@@ -64,10 +72,109 @@ final class Mixer {
     private(set) var warning: String?
     private(set) var peaks: [String: Peak] = [:]
     private(set) var busy = false
-    var visible = false { didSet { refresh() } }
+    let history: HistoryStore
+
+    init(history: HistoryStore = HistoryStore()) {
+        self.history = history
+    }
+
+    var focusedApp: String?
+    private(set) var playing: Set<String> = []
+    private(set) var lastSound: [String: Double] = [:]
+    private(set) var historyError: String?
+    @ObservationIgnored private var activity = Activity()
+    @ObservationIgnored private var monitor: Task<Void, Never>?
+    @ObservationIgnored private var poll: Task<Void, Never>?
+    @ObservationIgnored private var pendingSamples: [String: Sample] = [:]
+    @ObservationIgnored private var savedSecond = 0
+    @ObservationIgnored private var generation = 0
     private let engine = Engine()
     private var refreshing = false
     private var pending = false
+
+    func start() {
+        guard monitor == nil else { return }
+        poll = Task { [weak self] in
+            await self?.engine.listen { [weak self] in
+                Task { @MainActor in self?.refresh() }
+            }
+            while !Task.isCancelled {
+                self?.refresh()
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+        monitor = Task {
+            let initial = generation
+            do {
+                let restored = try await history.recent(now: Int(Date.now.timeIntervalSince1970))
+                if generation == initial {
+                    activity.restore(restored)
+                    lastSound = activity.last
+                    sources = activity.sorted(sources)
+                }
+            } catch { historyError = error.localizedDescription }
+            while !Task.isCancelled {
+                sample()
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+        }
+    }
+
+    func flush() async {
+        sample()
+        let batch = Array(pendingSamples.values)
+        pendingSamples.removeAll()
+        try? await history.save(batch, now: Int(Date.now.timeIntervalSince1970))
+    }
+
+    private func sample() {
+        let now = Date.now.timeIntervalSince1970
+        let second = Int(now)
+        if savedSecond != second {
+            let expired = activity.expire(before: now - Double(TimeRange.day))
+            if expired {
+                lastSound = activity.last
+                sources = activity.sorted(sources)
+            }
+            let batch = Array(pendingSamples.values)
+            pendingSamples.removeAll(keepingCapacity: true)
+            savedSecond = second
+            let epoch = generation
+            Task {
+                guard epoch == generation else { return }
+                do {
+                    try await history.save(batch, now: second)
+                    if historyError != nil { historyError = nil }
+                } catch { historyError = error.localizedDescription }
+            }
+        }
+        var active: Set<String> = []
+        for source in sources {
+            guard let peak = peaks[source.id],
+                  let sample = Sample(source: source, amplitude: peak.drainHistory(), time: now,
+                                      muted: selection.muted(source.id)) else { continue }
+            active.insert(source.id)
+            let key = (sample.point.muted ? "muted:" : "open:") + source.id
+            if sample.point.db > (pendingSamples[key]?.point.db ?? -60) { pendingSamples[key] = sample }
+        }
+        activity.update(active, at: now)
+        let current = Set(activity.started.keys)
+        if current != playing {
+            playing = current
+            lastSound = activity.last
+            sources = activity.sorted(sources)
+        }
+    }
+
+    func clearHistory() async throws {
+        generation += 1
+        pendingSamples.removeAll()
+        try await history.clear()
+        activity = Activity()
+        playing = []
+        lastSound = [:]
+        sources = activity.sorted(sources)
+    }
 
     func toggle(_ id: String) {
         var next = selection
@@ -104,9 +211,11 @@ final class Mixer {
         if changing { busy = true } else { refreshing = true }
         Task {
             do {
-                let reading = try await engine.update(next, visible: visible)
+                let reading = try await engine.update(next)
+                sample()
                 if changing { selection = next }
-                if reading.sources != sources { sources = reading.sources }
+                let ordered = activity.sorted(reading.sources)
+                if ordered != sources { sources = ordered }
                 if !peaks.elementsEqualByIdentity(reading.peaks) { peaks = reading.peaks }
                 if warning != reading.warning { warning = reading.warning }
             } catch {

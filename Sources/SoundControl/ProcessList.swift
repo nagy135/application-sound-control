@@ -62,8 +62,7 @@ extension ProcessList {
         return apps.filter { id.hasPrefix($0.id + ".helper") }.max { $0.id.count < $1.id.count }
     }
 
-    static func snapshot() throws -> [Source] {
-        let clients = try read()
+    static func snapshot(_ clients: [AudioClient]) -> [Source] {
         var sources: [String: Source] = [:]
         var byPID: [pid_t: String] = [:]
         let running = NSWorkspace.shared.runningApplications
@@ -101,5 +100,34 @@ extension ProcessList {
             if $0.playing != $1.playing { return $0.playing }
             return $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }
+    }
+}
+
+// Process and stream notifications catch playback starting between periodic scans.
+final class PlaybackChanges {
+    private let listener: AudioObjectPropertyListenerBlock
+    private var watched: Set<AudioObjectID> = []
+
+    init(onChange: @escaping @Sendable () -> Void) {
+        listener = { _, _ in onChange() }
+        var key = ProcessList.address(kAudioHardwarePropertyProcessObjectList)
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &key, .main, listener)
+    }
+
+    func observe(_ objects: Set<AudioObjectID>) {
+        var key = ProcessList.address(kAudioProcessPropertyIsRunningOutput)
+        for id in watched.subtracting(objects) {
+            AudioObjectRemovePropertyListenerBlock(id, &key, .main, listener)
+        }
+        for id in objects.subtracting(watched) {
+            AudioObjectAddPropertyListenerBlock(id, &key, .main, listener)
+        }
+        watched = objects
+    }
+
+    deinit {
+        observe([])
+        var key = ProcessList.address(kAudioHardwarePropertyProcessObjectList)
+        AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &key, .main, listener)
     }
 }

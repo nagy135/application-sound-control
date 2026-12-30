@@ -7,7 +7,16 @@ A native SwiftUI mixer for macOS 26 or later. See the peak level of each playing
 - Check **Mute** next to any number of apps. Search by name or filter to **Playing** or **Muted**.
 - Turn on **Mute All** to cover current and future Core Audio playback. Uncheck any apps you want to hear. Switching **Mute All** off restores your previous individual mutes.
 - Use **Clear All Mutes** to start over. Closing the window keeps the selection active. Open the mixer from the menu bar or quit to release all mutes. Selections last for the current session.
-- The meters show the peak signal before muting, in dBFS. A dash means no measurable signal above −60 dBFS. An app with an open but silent output stream can appear under **Playing**.
+- The meters show the peak signal before muting, in dBFS. A dash means no measurable signal above −60 dBFS. Apps producing a measurable signal appear first. The most recently started app leads, and simultaneous streams keep their relative order. A two-second pause is allowed before moving an app into the recently active group. The remaining apps are sorted by last sound, then by name.
+
+## Sound history
+
+Click **History** (⇧⌘H) to compare apps, or the chart icon next to an app to focus on it. History keeps collecting while the app runs, including with the mixer window closed. Quit to stop collection.
+
+- Use the time selector, magnifying glasses, or a pinch gesture to zoom from 15 seconds to 24 hours. Drag or use the arrows to move through time. **Live** returns to the present.
+- Hover over the graph to read each app’s peak and the time it occurred. Click an app in the legend to isolate its line. Click it again to return to the combined graph.
+- Each point represents the highest measured signal in the indicated time interval. Gaps indicate no recorded activity. Uncheck **Include muted** to exclude signals muted by this mixer. Levels are measured before the Mac’s system volume control.
+- The app stores one-second peaks, timestamps, app names and identifiers, and mute state locally in `~/Library/Application Support/Application Sound Control/Levels.sqlite`. It keeps a rolling day across launches and prunes old entries while running. The trash button clears all saved history after confirmation.
 
 ## Privacy and limitations
 
@@ -15,7 +24,7 @@ Allow system audio recording when macOS asks. You can review the permission in *
 
 Core Audio process taps supply the levels and mute selected output. The app reduces audio buffers to peak amplitudes in memory. It never writes audio to disk or transmits it. There is no microphone input, driver, or network service.
 
-The list includes running desktop apps, additional audio clients, and background services when they play. Known browser and Electron helpers are grouped with their app. A separate service can appear under its own name. Newly created helpers may take a refresh to match. Protected content, hardware alerts, and audio paths outside Core Audio process taps may be unavailable.
+The list includes running desktop apps, additional audio clients, and background services when they play. Known browser and Electron helpers are grouped with their app. A separate service can appear under its own name. Core Audio notifications trigger a scan when streams start or stop. Very short sounds can finish before a tap attaches, and newly created helpers may take a refresh to match. Protected content, hardware alerts, and audio paths outside Core Audio process taps may be unavailable.
 
 ## Build
 

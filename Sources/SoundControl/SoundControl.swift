@@ -1,15 +1,30 @@
 import SwiftUI
 
+@MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
+    let mixer = Mixer()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        mixer.start()
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        Task {
+            await mixer.flush()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+}
+
 @main
 struct SoundControl: App {
-    @State private var mixer = Mixer()
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    private var mixer: Mixer { delegate.mixer }
     @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
         Window("Application Sound Control", id: "mixer") {
             MixerView(mixer: mixer)
-                .onAppear { mixer.visible = true }
-                .onDisappear { mixer.visible = false }
         }
         .defaultSize(width: 640, height: 600)
         .windowResizability(.contentMinSize)
@@ -23,7 +38,18 @@ struct SoundControl: App {
             }
         }
 
+        Window("Sound History", id: "history") {
+            HistoryView(mixer: mixer)
+        }
+        .defaultSize(width: 825, height: 565)
+        .windowResizability(.contentMinSize)
+
         MenuBarExtra {
+            Button("Sound History") {
+                mixer.focusedApp = nil
+                openWindow(id: "history")
+                NSApp.activate(ignoringOtherApps: true)
+            }
             Button("Open Application Sound Control") {
                 openWindow(id: "mixer")
                 NSApp.activate(ignoringOtherApps: true)
@@ -41,12 +67,6 @@ struct SoundControl: App {
         } label: {
             Image(systemName: mixer.selection.all ? "speaker.slash.fill" : "slider.horizontal.3")
                 .accessibilityLabel("Application Sound Control")
-                .task {
-                    while !Task.isCancelled {
-                        mixer.refresh()
-                        try? await Task.sleep(for: .milliseconds(mixer.visible || mixer.selection != MuteSelection() ? 650 : 3000))
-                    }
-                }
         }
     }
 }

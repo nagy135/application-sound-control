@@ -6,6 +6,8 @@ import Synchronization
 // Only an atomic peak crosses from the Core Audio callback to the meter.
 final class Peak: Sendable {
     private let bits = Atomic<UInt32>(0)
+    // Meter views can disappear or drain independently of history sampling.
+    private let historyBits = Atomic<UInt32>(0)
 
     func accumulate(_ samples: UnsafePointer<Float>, count: Int) {
         guard count > 0 else { return }
@@ -13,7 +15,12 @@ final class Peak: Sendable {
         vDSP_maxmgv(samples, 1, &maximum, vDSP_Length(count))
         if maximum.isFinite {
             bits.max(maximum.bitPattern, ordering: .relaxed)
+            historyBits.max(maximum.bitPattern, ordering: .relaxed)
         }
+    }
+
+    func drainHistory() -> Float {
+        Float(bitPattern: historyBits.exchange(0, ordering: .relaxed))
     }
 
     func drain() -> Float {
