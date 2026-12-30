@@ -41,7 +41,7 @@ struct SoundControl: App {
         Window("Sound History", id: "history") {
             HistoryView(mixer: mixer)
         }
-        .defaultSize(width: 825, height: 565)
+        .defaultSize(width: 940, height: 820)
         .windowResizability(.contentMinSize)
 
         MenuBarExtra {

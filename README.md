@@ -13,6 +13,7 @@ A native SwiftUI mixer for macOS 26 or later. See the peak level of each playing
 
 Click **History** (⇧⌘H) to compare apps, or the chart icon next to an app to focus on it. History keeps collecting while the app runs, including with the mixer window closed. Quit to stop collection.
 
+- Drag the divider below the graph up to see more applications or down to enlarge the graph. History remembers the split when you resize or reopen the window.
 - Hold the **right mouse button** and drag across the graph in either direction. Release to fill the graph with the highlighted time range, down to a single second. Press **Esc** during the drag to cancel.
 - Scroll or pinch over a peak to zoom around its timestamp. Double-click to zoom in, or Option-double-click to zoom out. Drag or scroll horizontally to pan. **Live** returns to the present.
 - The slider, magnifying glasses, time menu, and keyboard shortcuts (⌘= and ⌘−) zoom from 1 second to 24 hours. These controls keep the newest samples in view while live and center the displayed interval while paused.

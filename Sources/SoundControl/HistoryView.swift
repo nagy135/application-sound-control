@@ -8,6 +8,9 @@ struct HistoryView: View {
     @State private var fromLegend = false
     @State private var includeMuted = true
     @State private var tracks: [SoundTrack] = []
+    @AppStorage("historyListFraction") private var listFraction = 0.46
+    @State private var listDrag: CGFloat = 0
+    @State private var hoveringDivider = false
     @State private var pointer: Double?
     private var duration: Int { timeline.duration }
     private var range: TimeRange { timeline.range }
@@ -44,35 +47,10 @@ struct HistoryView: View {
             }
             .padding(.horizontal, 22).padding(.vertical, 16)
             Divider()
-            VStack(spacing: 14) {
-                controls.disabled(timeline.selection != nil)
-                if let message = error ?? mixer.historyError {
-                    Text(message).foregroundStyle(.orange)
-                }
-                plot
-                HStack {
-                    if let seconds = timeline.selectedSeconds {
-                        Text(time(seconds.lowerBound) + " – " + time(seconds.upperBound))
-                        Text("·  " + spanLabel(seconds.count) + "  ·  Esc to cancel")
-                    } else if let cursor {
-                        let seconds = range.interval(cursor)
-                        Text(time(seconds.lowerBound))
-                        if seconds.count > 1 {
-                            Text("– " + time(seconds.upperBound - 1))
-                        }
-                    } else {
-                        Text("Right-drag to zoom to a range  ·  Drag to pan  ·  Scroll or pinch to zoom")
-                    }
-                    Spacer()
-                    Text("Peak per \(range.step)s")
-                }
-                .lineLimit(1).minimumScaleFactor(0.85)
-                .font(.callout).monospacedDigit().foregroundStyle(.secondary)
+            if let message = error ?? mixer.historyError {
+                Text(message).foregroundStyle(.orange).padding(.top, 8)
             }
-            .padding(.horizontal, 22).padding(.vertical, 16)
-            .background(.background)
-            Divider()
-            legend
+            historyPanes
             Divider()
             HStack {
                 Label("Last 24 hours on this Mac", systemImage: "clock")
@@ -80,7 +58,7 @@ struct HistoryView: View {
                 Text("Levels only · No audio saved")
             }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 22).padding(.vertical, 10)
         }
-        .frame(minWidth: 690, minHeight: 470)
+        .frame(minWidth: 690)
         .task {
             while !Task.isCancelled {
                 await load()
@@ -107,6 +85,77 @@ struct HistoryView: View {
                 }
             }
         } message: { Text("This deletes saved levels. New activity will continue to appear.") }
+    }
+
+    private var historyPanes: some View {
+        GeometryReader { geometry in
+            let split = HistorySplit(height: geometry.size.height, fraction: listFraction)
+            VStack(spacing: 0) {
+                graph
+                listDivider(split)
+                legend.frame(height: split.listHeight(translation: listDrag))
+            }
+        }
+        .frame(minHeight: HistorySplit.minimumHeight)
+    }
+
+    private func listDivider(_ split: HistorySplit) -> some View {
+        ZStack {
+            Divider()
+            Capsule()
+                .fill(hoveringDivider || listDrag != 0 ? Color.accentColor : Color.secondary)
+                .frame(width: 40, height: 4)
+        }
+        .frame(height: HistorySplit.dividerHeight)
+        .overlay {
+            DividerInput { translation, finished in
+                if finished {
+                    listFraction = split.fraction(after: translation)
+                    listDrag = 0
+                } else {
+                    listDrag = translation
+                }
+            }
+        }
+        .onHover { hoveringDivider = $0 }
+        .help("Drag to resize the application list")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Application list height")
+        .accessibilityValue(Text(split.fraction(after: listDrag), format: .percent.precision(.fractionLength(0))))
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: listFraction = split.fraction(after: -28)
+            case .decrement: listFraction = split.fraction(after: 28)
+            @unknown default: break
+            }
+        }
+    }
+
+    private var graph: some View {
+        VStack(spacing: 14) {
+            controls.disabled(timeline.selection != nil)
+            plot
+            HStack {
+                if let seconds = timeline.selectedSeconds {
+                    Text(time(seconds.lowerBound) + " – " + time(seconds.upperBound))
+                    Text("·  " + spanLabel(seconds.count) + "  ·  Esc to cancel")
+                } else if let cursor {
+                    let seconds = range.interval(cursor)
+                    Text(time(seconds.lowerBound))
+                    if seconds.count > 1 {
+                        Text("– " + time(seconds.upperBound - 1))
+                    }
+                } else {
+                    Text("Right-drag to zoom to a range  ·  Drag to pan  ·  Scroll or pinch to zoom")
+                }
+                Spacer()
+                Text("Peak per \(range.step)s")
+            }
+            .lineLimit(1).minimumScaleFactor(0.85)
+            .font(.callout).monospacedDigit().foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 22).padding(.vertical, 16)
+        .background(.background)
     }
 
     private func jumpToLast(_ id: String) {
@@ -343,6 +392,66 @@ struct HistoryView: View {
                     }
                 }
             }
-        }.padding(.horizontal, 22).padding(.vertical, 12).frame(height: 135)
+        }.padding(.horizontal, 22).padding(.top, 6).padding(.bottom, 12)
+    }
+}
+
+// Keep the saved proportion when the window changes size. Drag from the
+// visible divider, even if a small window has clamped it to a minimum.
+struct HistorySplit {
+    static let dividerHeight: CGFloat = 16
+    private static let minimumGraph: CGFloat = 250
+    private static let minimumList: CGFloat = 135
+    static let minimumHeight = minimumGraph + dividerHeight + minimumList
+
+    private let available: CGFloat
+    private let initial: CGFloat
+
+    init(height: CGFloat, fraction: Double) {
+        available = max(height, Self.minimumHeight) - Self.dividerHeight
+        initial = min(available - Self.minimumGraph, max(Self.minimumList, available * fraction))
+    }
+
+    func listHeight(translation: CGFloat) -> CGFloat {
+        min(available - Self.minimumGraph, max(Self.minimumList, initial - translation))
+    }
+
+    func fraction(after translation: CGFloat) -> Double {
+        listHeight(translation: translation) / available
+    }
+}
+
+// Measure in window coordinates because the divider moves with the mouse.
+private struct DividerInput: NSViewRepresentable {
+    let drag: (CGFloat, Bool) -> Void
+
+    func makeNSView(context: Context) -> Handle { Handle() }
+    func updateNSView(_ view: Handle, context: Context) { view.drag = drag }
+
+    final class Handle: NSView {
+        var drag: ((CGFloat, Bool) -> Void)?
+        private var startY: CGFloat?
+
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override var mouseDownCanMoveWindow: Bool { false }
+
+        override func resetCursorRects() {
+            addCursorRect(bounds, cursor: .resizeUpDown)
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            startY = event.locationInWindow.y
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let startY else { return }
+            drag?(startY - event.locationInWindow.y, false)
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            guard let startY else { return }
+            self.startY = nil
+            drag?(startY - event.locationInWindow.y, true)
+        }
     }
 }
